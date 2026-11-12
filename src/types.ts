@@ -60,7 +60,12 @@ export const BlocklistsSchema = z.object({
     "0x715018a6", // renounceOwnership()
     "0x4f1ee3d0", // upgradeToAndCall(address,bytes)
     "0x3659cfe6", // upgradeTo(address)
-    "0x42966c68"  // burn(uint256)
+    "0x42966c68", // burn(uint256)
+    "0xac9650d8", // multicall(bytes[])
+    "0x5ae401dc", // multicall(uint256,bytes[])
+    "0x39506948", // increaseAllowance(address,uint256)
+    "0xd505accf", // permit(address,address,uint256,uint256,uint8,bytes32,bytes32)
+    "0x83197ef0"  // destroy() / selfdestruct
   ])
 });
 export type Blocklists = z.infer<typeof BlocklistsSchema>;
@@ -135,8 +140,11 @@ export type VerdictCode =
   | "PROMPT_INJECTION_DETECTED"
   | "X402_INVALID_CHALLENGE"
   | "X402_EXCEEDS_CAP"
+  | "X402_NONCE_REPLAY"
   | "CHAIN_MISMATCH"
   | "DESTINATION_BLOCKLISTED"
+  | "INVALID_DESTINATION"
+  | "UNRECOGNIZED_CALLDATA"
   | "MALFORMED_ACTION";
 
 export interface Verdict {

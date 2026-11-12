@@ -1,4 +1,4 @@
-import { isAddress, getAddress } from "viem";
+import { isAddress, getAddress, parseEther } from "viem";
 import { NetworkToChainId } from "../types.js";
 import { analyzeCalldata } from "../verifiers/calldata.js";
 import { SpendTracker, validateNativeSpend, validateTokenSpend } from "../verifiers/spend.js";
@@ -7,6 +7,7 @@ import { validateX402Challenge } from "../verifiers/x402.js";
 export class AgentGuardEngine {
     policy;
     tracker;
+    usedNonces = new Set();
     constructor(policy, tracker) {
         this.policy = policy;
         this.tracker = tracker || new SpendTracker();
@@ -58,7 +59,7 @@ export class AgentGuardEngine {
         if (!isAddress(action.to)) {
             return {
                 allowed: false,
-                code: "MALFORMED_ACTION",
+                code: "INVALID_DESTINATION",
                 reason: `Destination address '${action.to}' is not a valid Ethereum address`,
                 riskScore: 90,
                 timestamp
@@ -89,6 +90,7 @@ export class AgentGuardEngine {
             }
         }
         // 5. Calldata Analysis & Dangerous Selector Check
+        const hasCalldata = action.data && action.data !== "0x" && action.data !== "0x0";
         const calldataResult = analyzeCalldata(action.data, this.policy.allowlists, this.policy.blocklists);
         if (!calldataResult.isValid) {
             return {
@@ -109,14 +111,75 @@ export class AgentGuardEngine {
                 diagnostics: { selector: calldataResult.selector }
             };
         }
-        if (calldataResult.isUnlimitedApproval) {
+        if (calldataResult.decodedMethod === "approve" && calldataResult.args) {
+            const spender = calldataResult.args.spender;
+            if (!isAddress(spender) || blocklistSet.has(spender.toLowerCase())) {
+                return {
+                    allowed: false,
+                    code: "DESTINATION_BLOCKLISTED",
+                    reason: `Approval spender '${spender}' is blocklisted or invalid`,
+                    riskScore: 95,
+                    timestamp
+                };
+            }
+            if (calldataResult.isUnlimitedApproval) {
+                return {
+                    allowed: false,
+                    code: "UNLIMITED_APPROVAL_ATTACK",
+                    reason: "Detected unbounded/unlimited ERC-20 approval pattern. Approval must be exact and capped by policy.",
+                    riskScore: 90,
+                    timestamp,
+                    diagnostics: { args: calldataResult.args }
+                };
+            }
+        }
+        if (calldataResult.decodedMethod === "transfer" && calldataResult.args) {
+            const recipient = calldataResult.args.to;
+            if (!isAddress(recipient)) {
+                return {
+                    allowed: false,
+                    code: "INVALID_DESTINATION",
+                    reason: `ERC-20 transfer recipient '${recipient}' is not a valid Ethereum address`,
+                    riskScore: 90,
+                    timestamp
+                };
+            }
+            if (blocklistSet.has(recipient.toLowerCase())) {
+                return {
+                    allowed: false,
+                    code: "DESTINATION_BLOCKLISTED",
+                    reason: `ERC-20 transfer recipient '${recipient}' is explicitly blocklisted`,
+                    riskScore: 100,
+                    timestamp
+                };
+            }
+            const tokenAddress = action.to; // The contract receiving the call is the token
+            const transferAmount = calldataResult.args.amount;
+            const tokenSpend = validateTokenSpend(tokenAddress, transferAmount, this.policy.spendingLimits, this.tracker, timestamp);
+            if (!tokenSpend.valid) {
+                return {
+                    allowed: false,
+                    code: "EXCEEDS_SPEND_LIMIT",
+                    reason: tokenSpend.error || "Token spend limit exceeded",
+                    riskScore: 75,
+                    timestamp,
+                    diagnostics: {
+                        token: tokenAddress,
+                        amount: tokenSpend.amountFormatted,
+                        limit: tokenSpend.limitFormatted
+                    }
+                };
+            }
+            this.tracker.recordSpend(tokenAddress, BigInt(transferAmount), timestamp);
+        }
+        // Fail-closed on unverified calldata if strict mode is active
+        if (hasCalldata && !calldataResult.decodedMethod && this.policy.promptInjectionDefense.strictMode) {
             return {
                 allowed: false,
-                code: "UNLIMITED_APPROVAL_ATTACK",
-                reason: "Detected unbounded/unlimited ERC-20 approval pattern. Approval must be exact and capped by policy.",
+                code: "UNRECOGNIZED_CALLDATA",
+                reason: "Blocked unverified calldata in strict mode. Only allowlisted contract calls are permitted.",
                 riskScore: 90,
-                timestamp,
-                diagnostics: { args: calldataResult.args }
+                timestamp
             };
         }
         // 6. Native Spending Validation
@@ -135,26 +198,7 @@ export class AgentGuardEngine {
                     }
                 };
             }
-        }
-        // 7. Token Spend Validation (for transfer or approve)
-        if (calldataResult.decodedMethod === "transfer" && calldataResult.args) {
-            const tokenAddress = action.to; // The contract receiving the call is the token
-            const transferAmount = calldataResult.args.amount;
-            const tokenSpend = validateTokenSpend(tokenAddress, transferAmount, this.policy.spendingLimits, this.tracker, timestamp);
-            if (!tokenSpend.valid) {
-                return {
-                    allowed: false,
-                    code: "EXCEEDS_SPEND_LIMIT",
-                    reason: tokenSpend.error || "Token spend limit exceeded",
-                    riskScore: 75,
-                    timestamp,
-                    diagnostics: {
-                        token: tokenAddress,
-                        amount: tokenSpend.amountFormatted,
-                        limit: tokenSpend.limitFormatted
-                    }
-                };
-            }
+            this.tracker.recordSpend("NATIVE", BigInt(parseEther(action.value.trim())), timestamp);
         }
         // Everything passed: Approve transaction
         return {
@@ -175,13 +219,20 @@ export class AgentGuardEngine {
      */
     evaluateX402(challenge, now = Date.now()) {
         const timestamp = now;
-        const result = validateX402Challenge(challenge, this.policy.x402Config, this.tracker, now);
+        const result = validateX402Challenge(challenge, this.policy.x402Config, this.tracker, now, this.usedNonces);
         if (!result.valid) {
+            let code = "X402_INVALID_CHALLENGE";
+            if (result.code === "X402_EXCEEDS_CAP") {
+                code = "X402_EXCEEDS_CAP";
+            }
+            else if (result.code === "X402_NONCE_REPLAY") {
+                code = "X402_NONCE_REPLAY";
+            }
             return {
                 allowed: false,
-                code: result.code === "X402_EXCEEDS_CAP" ? "X402_EXCEEDS_CAP" : "X402_INVALID_CHALLENGE",
+                code,
                 reason: result.error || "Invalid x402 payment challenge",
-                riskScore: 80,
+                riskScore: result.code === "X402_NONCE_REPLAY" ? 95 : 80,
                 timestamp,
                 diagnostics: { challenge }
             };
@@ -195,7 +246,8 @@ export class AgentGuardEngine {
             diagnostics: {
                 merchant: result.sanitizedChallenge?.merchant,
                 amountUsdc: challenge.amountUsdc,
-                resourceUri: challenge.resourceUri
+                resourceUri: challenge.resourceUri,
+                nonce: challenge.nonce
             }
         };
     }

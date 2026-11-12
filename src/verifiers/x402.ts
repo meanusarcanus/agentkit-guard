@@ -5,7 +5,14 @@ import { SpendTracker, validateTokenSpend } from "./spend.js";
 export interface X402ValidationResult {
   valid: boolean;
   error?: string;
-  code?: "X402_DISABLED" | "X402_EXPIRED" | "X402_UNAUTHORIZED_MERCHANT" | "X402_INVALID_TOKEN" | "X402_EXCEEDS_CAP" | "X402_MALFORMED";
+  code?:
+    | "X402_DISABLED"
+    | "X402_EXPIRED"
+    | "X402_UNAUTHORIZED_MERCHANT"
+    | "X402_INVALID_TOKEN"
+    | "X402_EXCEEDS_CAP"
+    | "X402_NONCE_REPLAY"
+    | "X402_MALFORMED";
   sanitizedChallenge?: X402Challenge;
 }
 
@@ -13,7 +20,8 @@ export function validateX402Challenge(
   challenge: X402Challenge,
   config: X402Config,
   tracker?: SpendTracker,
-  now: number = Date.now()
+  now: number = Date.now(),
+  usedNonces?: Set<string>
 ): X402ValidationResult {
   if (!config.enabled) {
     return {
@@ -32,6 +40,23 @@ export function validateX402Challenge(
     };
   }
 
+  // Check nonce validity and anti-replay
+  if (!challenge.nonce || typeof challenge.nonce !== "string" || challenge.nonce.trim() === "") {
+    return {
+      valid: false,
+      code: "X402_MALFORMED",
+      error: "Missing or invalid x402 payment challenge nonce"
+    };
+  }
+
+  if (usedNonces && usedNonces.has(challenge.nonce)) {
+    return {
+      valid: false,
+      code: "X402_NONCE_REPLAY",
+      error: `Blocked x402 replay attack: Nonce '${challenge.nonce}' has already been consumed`
+    };
+  }
+
   // Check deadline (unix seconds or milliseconds)
   const deadlineMs = challenge.deadline > 1000000000000 ? challenge.deadline : challenge.deadline * 1000;
   if (deadlineMs < now) {
@@ -39,6 +64,24 @@ export function validateX402Challenge(
       valid: false,
       code: "X402_EXPIRED",
       error: `x402 challenge expired at ${new Date(deadlineMs).toISOString()}`
+    };
+  }
+
+  // Strict format validation for amountUsdc
+  const cleanAmount = (challenge.amountUsdc || "").trim();
+  if (!/^\d+(\.\d+)?$/.test(cleanAmount)) {
+    return {
+      valid: false,
+      code: "X402_MALFORMED",
+      error: `Invalid x402 amount format: '${challenge.amountUsdc}'. Must be a positive decimal number.`
+    };
+  }
+  const parsedAmount = parseFloat(cleanAmount);
+  if (parsedAmount <= 0) {
+    return {
+      valid: false,
+      code: "X402_MALFORMED",
+      error: `Invalid x402 payment amount: '${challenge.amountUsdc}'. Must be strictly greater than 0.`
     };
   }
 
@@ -96,6 +139,10 @@ export function validateX402Challenge(
       code: "X402_EXCEEDS_CAP",
       error: `x402 payment of ${challenge.amountUsdc} USDC exceeds ceiling: ${spendCheck.error}`
     };
+  }
+
+  if (usedNonces) {
+    usedNonces.add(challenge.nonce);
   }
 
   return {

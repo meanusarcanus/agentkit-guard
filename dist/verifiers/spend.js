@@ -24,18 +24,19 @@ export class SpendTracker {
     }
 }
 export function validateNativeSpend(valueString, limits, tracker, now = Date.now()) {
+    const cleanVal = (valueString || "").trim();
+    if (!/^\d+(\.\d+)?$/.test(cleanVal)) {
+        return {
+            valid: false,
+            error: `Malformed or non-numeric native value: '${valueString}'. Negative values and hex notation are disallowed.`,
+            asset: "NATIVE",
+            amountFormatted: valueString,
+            limitFormatted: limits.maxNativePerTx
+        };
+    }
     let valueWei;
     try {
-        // If input is hex or decimal integer, or ether string
-        if (valueString.startsWith("0x")) {
-            valueWei = BigInt(valueString);
-        }
-        else if (valueString.includes(".")) {
-            valueWei = parseEther(valueString);
-        }
-        else {
-            valueWei = BigInt(valueString);
-        }
+        valueWei = parseEther(cleanVal);
     }
     catch {
         return {

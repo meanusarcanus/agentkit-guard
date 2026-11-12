@@ -3,6 +3,7 @@ import { SpendTracker } from "../verifiers/spend.js";
 export declare class AgentGuardEngine {
     private policy;
     private tracker;
+    private usedNonces;
     constructor(policy: GuardPolicy, tracker?: SpendTracker);
     getPolicy(): GuardPolicy;
     updatePolicy(newPolicy: Partial<GuardPolicy>): void;

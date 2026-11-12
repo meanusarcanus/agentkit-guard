@@ -13,12 +13,20 @@ describe("Calldata Verifier", () => {
     expect(res.isDangerousSelector).toBe(false);
   });
 
-  it("should flag dangerous selector (e.g. transferOwnership)", () => {
+  it("should flag dangerous selector (e.g. transferOwnership, multicall, permit)", () => {
     // transferOwnership(address) = 0xf2fde38b
     const res = analyzeCalldata("0xf2fde38b000000000000000000000000742d35cc6634c0532925a3b844bc454e4438f44e", allowlists, blocklists);
     expect(res.isValid).toBe(true);
     expect(res.isDangerousSelector).toBe(true);
     expect(res.error).toContain("Blocked dangerous function selector");
+
+    // multicall = 0xac9650d8
+    const multiRes = analyzeCalldata("0xac9650d80000000000000000000000000000000000000000000000000000000000000020", allowlists, blocklists);
+    expect(multiRes.isDangerousSelector).toBe(true);
+
+    // permit = 0xd505accf
+    const permitRes = analyzeCalldata("0xd505accf0000000000000000000000000000000000000000000000000000000000000000", allowlists, blocklists);
+    expect(permitRes.isDangerousSelector).toBe(true);
   });
 
   it("should detect unlimited approval vulnerability", () => {
