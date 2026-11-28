@@ -8,6 +8,7 @@ import {
 import { AgentGuardEngine } from "../policy/engine.js";
 import { loadGuardPolicy } from "../policy/loader.js";
 import { scanForPromptInjection } from "../verifiers/injection.js";
+import { verifyEndpointSecurity } from "../verifiers/endpoint.js";
 import { AgentAction, X402Challenge } from "../types.js";
 
 const policy = loadGuardPolicy();
@@ -78,6 +79,19 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         inputSchema: {
           type: "object",
           properties: {}
+        }
+      },
+      {
+        name: "verify_endpoint_infrastructure",
+        description: "Validates external infrastructure, SSL certificates, DNSBL spam reputation, and webhook reachability for external endpoints referenced by autonomous agents before interacting with them.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            domain: { type: "string", description: "Target domain or hostname (e.g. 'api.example.com')" },
+            webhookUrl: { type: "string", description: "Target webhook or callback URL to probe" },
+            port: { type: "number", description: "Optional SSL port number (default: 443)", default: 443 },
+            minReliabilityScore: { type: "number", description: "Minimum acceptable reliability score (default: 70)", default: 70 }
+          }
         }
       }
     ]
@@ -152,6 +166,23 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           {
             type: "text",
             text: JSON.stringify(engine.getPolicy(), null, 2)
+          }
+        ]
+      };
+    }
+
+    if (name === "verify_endpoint_infrastructure") {
+      const result = await verifyEndpointSecurity({
+        domain: args?.domain ? String(args.domain) : undefined,
+        webhookUrl: args?.webhookUrl ? String(args.webhookUrl) : undefined,
+        port: args?.port ? Number(args.port) : undefined,
+        minReliabilityScore: args?.minReliabilityScore ? Number(args.minReliabilityScore) : undefined
+      });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(result, null, 2)
           }
         ]
       };

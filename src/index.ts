@@ -8,3 +8,4 @@ export * from "./verifiers/x402.js";
 export * from "./verifiers/injection.js";
 export * from "./middleware/agentkit.js";
 export * from "./middleware/langchain.js";
+export * from "./verifiers/endpoint.js";
