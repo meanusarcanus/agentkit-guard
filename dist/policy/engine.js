@@ -8,9 +8,11 @@ export class AgentGuardEngine {
     policy;
     tracker;
     usedNonces = new Set();
-    constructor(policy, tracker) {
+    onDecision;
+    constructor(policy, tracker, options = {}) {
         this.policy = policy;
         this.tracker = tracker || new SpendTracker();
+        this.onDecision = options.onDecision;
     }
     getPolicy() {
         return this.policy;
@@ -25,6 +27,41 @@ export class AgentGuardEngine {
      * Main fail-closed evaluation entrypoint.
      */
     evaluate(action, now = Date.now()) {
+        return this.emit("action", action, this.evaluateAction(action, now));
+    }
+    /**
+     * Dedicated verification for x402 payment challenges
+     */
+    evaluateX402(challenge, now = Date.now()) {
+        return this.emit("x402", challenge, this.evaluateX402Challenge(challenge, now));
+    }
+    /**
+     * Hands a copy of the decision to `onDecision`, if set. Nothing the callback does
+     * (throw, reject, mutate its argument) reaches the verdict that is returned.
+     */
+    emit(kind, input, verdict) {
+        const callback = this.onDecision;
+        if (!callback)
+            return verdict;
+        try {
+            const record = structuredClone({
+                kind,
+                verdict,
+                input,
+                policyName: this.policy.name,
+                network: this.policy.network
+            });
+            const result = callback(record);
+            if (result && typeof result.then === "function") {
+                Promise.resolve(result).catch(() => { });
+            }
+        }
+        catch {
+            // Ignored on purpose: a failing observer must never change or block a verdict.
+        }
+        return verdict;
+    }
+    evaluateAction(action, now) {
         const timestamp = now;
         // 1. Prompt Injection Scanning (Trace & Input)
         const combinedPrompt = `${action.userInput || ""} ${action.reasoningTrace || ""}`.trim();
@@ -214,10 +251,7 @@ export class AgentGuardEngine {
             }
         };
     }
-    /**
-     * Dedicated verification for x402 payment challenges
-     */
-    evaluateX402(challenge, now = Date.now()) {
+    evaluateX402Challenge(challenge, now) {
         const timestamp = now;
         const result = validateX402Challenge(challenge, this.policy.x402Config, this.tracker, now, this.usedNonces);
         if (!result.valid) {
