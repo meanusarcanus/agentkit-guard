@@ -5,7 +5,9 @@ import {
   Verdict,
   VerdictCode,
   NetworkToChainId,
-  X402Challenge
+  X402Challenge,
+  DecisionRecord,
+  AgentGuardEngineOptions
 } from "../types.js";
 import { analyzeCalldata } from "../verifiers/calldata.js";
 import { SpendTracker, validateNativeSpend, validateTokenSpend } from "../verifiers/spend.js";
@@ -16,10 +18,12 @@ export class AgentGuardEngine {
   private policy: GuardPolicy;
   private tracker: SpendTracker;
   private usedNonces: Set<string> = new Set();
+  private onDecision?: AgentGuardEngineOptions["onDecision"];
 
-  constructor(policy: GuardPolicy, tracker?: SpendTracker) {
+  constructor(policy: GuardPolicy, tracker?: SpendTracker, options: AgentGuardEngineOptions = {}) {
     this.policy = policy;
     this.tracker = tracker || new SpendTracker();
+    this.onDecision = options.onDecision;
   }
 
   public getPolicy(): GuardPolicy {
@@ -38,6 +42,42 @@ export class AgentGuardEngine {
    * Main fail-closed evaluation entrypoint.
    */
   public evaluate(action: AgentAction, now: number = Date.now()): Verdict {
+    return this.emit("action", action, this.evaluateAction(action, now));
+  }
+
+  /**
+   * Dedicated verification for x402 payment challenges
+   */
+  public evaluateX402(challenge: X402Challenge, now: number = Date.now()): Verdict {
+    return this.emit("x402", challenge, this.evaluateX402Challenge(challenge, now));
+  }
+
+  /**
+   * Hands a copy of the decision to `onDecision`, if set. Nothing the callback does
+   * (throw, reject, mutate its argument) reaches the verdict that is returned.
+   */
+  private emit(kind: DecisionRecord["kind"], input: AgentAction | X402Challenge, verdict: Verdict): Verdict {
+    const callback = this.onDecision;
+    if (!callback) return verdict;
+    try {
+      const record: DecisionRecord = structuredClone({
+        kind,
+        verdict,
+        input,
+        policyName: this.policy.name,
+        network: this.policy.network
+      });
+      const result: unknown = callback(record);
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        Promise.resolve(result).catch(() => {});
+      }
+    } catch {
+      // Ignored on purpose: a failing observer must never change or block a verdict.
+    }
+    return verdict;
+  }
+
+  private evaluateAction(action: AgentAction, now: number): Verdict {
     const timestamp = now;
 
     // 1. Prompt Injection Scanning (Trace & Input)
@@ -268,10 +308,7 @@ export class AgentGuardEngine {
     };
   }
 
-  /**
-   * Dedicated verification for x402 payment challenges
-   */
-  public evaluateX402(challenge: X402Challenge, now: number = Date.now()): Verdict {
+  private evaluateX402Challenge(challenge: X402Challenge, now: number): Verdict {
     const timestamp = now;
     const result = validateX402Challenge(
       challenge,

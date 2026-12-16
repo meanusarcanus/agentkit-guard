@@ -145,6 +145,19 @@ const safeTransferTool = wrapToolWithGuard(
 );
 ```
 
+### Observing decisions (`onDecision`)
+A blocked action is never sent, so it leaves nothing on-chain. To keep a trace, pass an optional `onDecision` callback. It is off by default and gets a copy of every decision, allowed or blocked: the verdict, the action or x402 challenge, the policy name and the network. It runs synchronously, and a callback that throws or rejects is ignored, so it can never change or delay a verdict. The AgentKit hook and the LangChain wrapper take the engine, so they report through it too.
+
+```typescript
+const engine = new AgentGuardEngine(DEFAULT_BASE_POLICY, undefined, {
+  onDecision: (record) => {
+    if (!record.verdict.allowed) myLogger.warn(record);
+  }
+});
+```
+
+[`examples/signed_decisions.ts`](examples/signed_decisions.ts) goes one step further: it signs each block with a separate record key (EIP-191) so an owner can later show what the guard refused and why, and optionally anchors it through [Nirium](https://nirium.xyz) Audit Trail. It adds no dependency to the package.
+
 ---
 
 ## 🤖 Model Context Protocol (MCP) Server

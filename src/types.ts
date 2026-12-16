@@ -155,3 +155,25 @@ export interface Verdict {
   timestamp: number;
   diagnostics?: Record<string, unknown>;
 }
+
+/**
+ * What `onDecision` receives after each `evaluate()` or `evaluateX402()` call.
+ * It is a copy: changing it cannot change the verdict the engine returned.
+ */
+export interface DecisionRecord {
+  kind: "action" | "x402";
+  verdict: Verdict;
+  /** The action or x402 challenge that was evaluated. */
+  input: AgentAction | X402Challenge;
+  policyName: string;
+  network: NetworkId;
+}
+
+export interface AgentGuardEngineOptions {
+  /**
+   * Optional, off by default. Called synchronously with every decision, allowed or blocked.
+   * A callback that throws (or returns a rejected promise) is ignored: the verdict is
+   * returned unchanged, so the engine stays fail-closed.
+   */
+  onDecision?: (record: DecisionRecord) => void;
+}
